@@ -28,7 +28,9 @@ import json
 from monty.json import MontyEncoder
 from ase.filters import FrechetCellFilter
 
-
+import glob
+import gzip
+import os
 
 adaptor = AseAtomsAdaptor()
 GPa_to_eV_A3 = 0.0062415
@@ -247,19 +249,94 @@ def nvt_sim_random(structure, checkpoint_path, random_number):
   atoms.info = {}
   return {"output_atoms": atoms}
 
-@job
-def single_point(structure, checkpoint_path, taskname):
-  atoms = AseAtomsAdaptor().get_atoms(structure)  # convert back inside job
+@job(name="single_point")
+def mlip_single_point(structure, checkpoint, task_name="omat", device="cpu"):
+    """FAIRChem MLIP single point on CPU (by default). Atom order = input order."""
+    from fairchem.core import FAIRChemCalculator
+    from fairchem.core.units.mlip_unit import load_predict_unit
+
+    atoms = AseAtomsAdaptor.get_atoms(structure)
+    atoms.info = {}
+    predictor = load_predict_unit(checkpoint, device=device)
+    atoms.calc = FAIRChemCalculator(predictor, task_name=task_name)
+
+    return {
+        "energy": float(atoms.get_potential_energy()),
+        "forces": atoms.get_forces().tolist(),  # eV/Å, (N, 3)
+        "stress": atoms.get_stress(voigt=True).tolist(),  # eV/Å^3, [xx,yy,zz,yz,xz,xy]
+    }
 
 
-  predictor = load_predict_unit(checkpoint_path+"inference_ckpt.pt")
-  calc = FAIRChemCalculator(predictor, task_name=taskname)
-  atoms.calc = calc
+def _read_final_outcar(dir_name):
+    """Read the last ionic step from OUTCAR or OUTCAR.gz in a quacc job directory."""
+    matches = sorted(glob.glob(os.path.join(dir_name, "OUTCAR*")))
+    if not matches:
+        raise FileNotFoundError(f"No OUTCAR found in {dir_name}")
+    path = matches[0]
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt") as f:
+        return read(f, format="vasp-out", index=-1)
 
-  energy = atoms.get_potential_energy()
-  forces = atoms.get_forces()
-  stress = atoms.get_stress(voigt=True)
 
-  max_force = np.max(np.linalg.norm(forces, axis = 1))
-  
-  return {"energy": float(energy), "forces": forces.tolist(), "stress": stress.tolist(), "max_force": float(max_force)}
+def _match_order(ref_atoms, other_atoms, tol=1e-3):
+    """
+    Return `order` such that other_atoms[order] lines up with ref_atoms.
+
+    VASP (via ASE) sorts atoms by element, so OUTCAR order generally differs
+    from the POSCAR order the MLIP used. Atoms are matched by position using
+    the minimum-image convention.
+    """
+    cell = ref_atoms.cell
+    f_ref = ref_atoms.get_scaled_positions(wrap=True)
+    f_oth = cell.scaled_positions(other_atoms.positions) % 1.0
+    d = f_ref[:, None, :] - f_oth[None, :, :]
+    d -= np.round(d)
+    dist = np.linalg.norm(d @ cell.array, axis=2)
+    order = dist.argmin(axis=1)
+
+    if len(set(order)) != len(order):
+        raise ValueError("Atom matching is not one-to-one.")
+    if dist[np.arange(len(order)), order].max() > tol:
+        raise ValueError("Could not match OUTCAR atoms to input positions.")
+    if not np.array_equal(
+        ref_atoms.get_chemical_symbols(),
+        np.array(other_atoms.get_chemical_symbols())[order],
+    ):
+        raise ValueError("Element mismatch after atom matching.")
+    return order
+
+
+@job(name="dft_mlip_compare")
+def compare_dft_mlip(dft_output, mlip_output, structure, snapshot=None):
+    """
+    Read the DFT OUTCAR, put it in the same atom order as the MLIP run, and
+    store DFT and MLIP energies/forces/stresses in one document.
+    """
+    ref_atoms = AseAtomsAdaptor.get_atoms(structure)
+    dft_atoms = _read_final_outcar(dft_output["dir_name"])
+    order = _match_order(ref_atoms, dft_atoms)
+
+    dft_forces = dft_atoms.get_forces()[order]
+    dft_stress = dft_atoms.get_stress(voigt=True)  # ASE convention, eV/Å^3
+    mlip_forces = np.array(mlip_output["forces"])
+
+    # Sanity check against quacc's own parsed results (already in input order)
+    quacc_energy = dft_output.get("results", {}).get("energy")
+    dft_energy = float(dft_atoms.get_potential_energy())
+    if quacc_energy is not None and abs(quacc_energy - dft_energy) > 1e-4:
+        print(f"WARNING: OUTCAR energy {dft_energy} != quacc energy {quacc_energy}")
+
+    return {
+        "snapshot": snapshot,
+        "n_atoms": len(ref_atoms),
+        "dft_dir": dft_output["dir_name"],
+        "dft_energy": dft_energy,
+        "dft_free_energy": float(dft_atoms.get_potential_energy(force_consistent=True)),
+        "dft_forces": dft_forces.tolist(),
+        "dft_stress": dft_stress.tolist(),
+        "dft_max_force": float(np.linalg.norm(dft_forces, axis=1).max()),
+        "mlip_energy": mlip_output["energy"],
+        "mlip_forces": mlip_forces.tolist(),
+        "mlip_stress": mlip_output["stress"],
+        "mlip_max_force": float(np.linalg.norm(mlip_forces, axis=1).max()),
+    }
