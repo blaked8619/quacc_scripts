@@ -252,6 +252,9 @@ def nvt_sim_random(structure, checkpoint_path, random_number):
 @job
 def mlip_single_point(structure, checkpoint, task_name="omat", device="cpu"):
     """FAIRChem MLIP single point on CPU (by default). Atom order = input order."""
+    import torch._dynamo
+    torch._dynamo.config.disable = True  # no torch.compile -> no C++ compiler needed on the node
+
     from fairchem.core import FAIRChemCalculator
     from fairchem.core.units.mlip_unit import load_predict_unit
 
