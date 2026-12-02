@@ -249,7 +249,7 @@ def nvt_sim_random(structure, checkpoint_path, random_number):
   atoms.info = {}
   return {"output_atoms": atoms}
 
-@job(name="single_point")
+@job
 def mlip_single_point(structure, checkpoint, task_name="omat", device="cpu"):
     """FAIRChem MLIP single point on CPU (by default). Atom order = input order."""
     from fairchem.core import FAIRChemCalculator
@@ -266,7 +266,7 @@ def mlip_single_point(structure, checkpoint, task_name="omat", device="cpu"):
         "stress": atoms.get_stress(voigt=True).tolist(),  # eV/Å^3, [xx,yy,zz,yz,xz,xy]
     }
 
-
+@job
 def _read_final_outcar(dir_name):
     """Read the last ionic step from OUTCAR or OUTCAR.gz in a quacc job directory."""
     matches = sorted(glob.glob(os.path.join(dir_name, "OUTCAR*")))
@@ -277,7 +277,7 @@ def _read_final_outcar(dir_name):
     with opener(path, "rt") as f:
         return read(f, format="vasp-out", index=-1)
 
-
+@job
 def _match_order(ref_atoms, other_atoms, tol=1e-3):
     """
     Return `order` such that other_atoms[order] lines up with ref_atoms.
@@ -306,7 +306,7 @@ def _match_order(ref_atoms, other_atoms, tol=1e-3):
     return order
 
 
-@job(name="dft_mlip_compare")
+@job
 def compare_dft_mlip(dft_output, mlip_output, structure, snapshot=None):
     """
     Read the DFT OUTCAR, put it in the same atom order as the MLIP run, and
