@@ -269,7 +269,7 @@ def mlip_single_point(structure, checkpoint, task_name="omat", device="cpu"):
         "stress": atoms.get_stress(voigt=True).tolist(),  # eV/Å^3, [xx,yy,zz,yz,xz,xy]
     }
 
-@job
+
 def _read_final_outcar(dir_name):
     """Read the last ionic step from OUTCAR or OUTCAR.gz in a quacc job directory."""
     matches = sorted(glob.glob(os.path.join(dir_name, "OUTCAR*")))
@@ -280,7 +280,7 @@ def _read_final_outcar(dir_name):
     with opener(path, "rt") as f:
         return read(f, format="vasp-out", index=-1)
 
-@job
+
 def _match_order(ref_atoms, other_atoms, tol=1e-3):
     """
     Return `order` such that other_atoms[order] lines up with ref_atoms.
