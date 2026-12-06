@@ -168,22 +168,23 @@ def spring_sim(atoms, checkpoint_path):
   return {"output_atoms": atoms, "time_s": elapsed}
 
 @job
-def relax_mof(atoms, checkpoint_path, fmax):
+def relax_material(atoms, checkpoint_path, fmax):
     write('POSCAR', atoms, format='vasp')
 
-    predictor = load_predict_unit(checkpoint_path+"inference_ckpt.pt")
-    calc = FAIRChemCalculator(predictor, task_name="odac")
+    predictor = load_predict_unit(checkpoint_path+"checkpoint.pt")
+    calc = FAIRChemCalculator(predictor, task_name="omat")
     atoms.calc = calc
 
     filtered_atoms = FrechetCellFilter(atoms)
 
-    dyn = BFGS(filtered_atoms, trajectory='relaxation.traj', logfile='relax.log')
+    dyn = BFGS(filtered_atoms, logfile='relax.log')
     dyn.run(fmax=fmax)
     
     energy = atoms.get_potential_energy()
     write('CONTCAR', atoms, format='vasp')
 
     atoms.info = {}
+    _gzip_outputs()
     return {"output_atoms": atoms, "energy": energy}
 
 @job
