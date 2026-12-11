@@ -162,6 +162,7 @@ def choose_calc(calc_name, atoms, dispersion_correction, dtype, alpha=0.1):
     elif calc_name == "uma-ft-mofoff-pbe":
         from fairchem.core import FAIRChemCalculator
         from fairchem.core.units.mlip_unit import load_predict_unit
+        from fairchem.core.units.mlip_unit.predict import InferenceSettings
         checkpoint = "/scratch/gpfs/ROSENGROUP/bd8619/Amorphous_MOFs/new_gen_project/checkpoints/uma-ft-mofoff-pbe/checkpoint.pt"
         predictor = load_predict_unit(checkpoint, device=device, inference_settings=InferenceSettings(base_precision_dtype=dtype))
         calc = FAIRChemCalculator(predictor, task_name="omat")    
@@ -263,7 +264,8 @@ def QHA_material(atoms, calc_name, fmax, scale_factors, pressures, rattles, disp
         "min_length": 20.0,
         "atom_disp": 0.01,
         "write_total_dos": True ,
-        "write_band_structure": True
+        "write_band_structure": True,
+        "rattle_method": "phonon"
     },
     write_ha_phonon=True,
     store_ha_phonon=True,
