@@ -163,7 +163,7 @@ def choose_calc(calc_name, atoms, dispersion_correction, dtype, alpha=0.1):
         from fairchem.core import FAIRChemCalculator
         from fairchem.core.units.mlip_unit import load_predict_unit
         checkpoint = "/scratch/gpfs/ROSENGROUP/bd8619/Amorphous_MOFs/new_gen_project/checkpoints/uma-ft-mofoff-pbe/checkpoint.pt"
-        predictor = load_predict_unit(checkpoint, device-device, inference_settings=InferenceSettings(base_precision_dtype=dtype))
+        predictor = load_predict_unit(checkpoint, device=device, inference_settings=InferenceSettings(base_precision_dtype=dtype))
         calc = FAIRChemCalculator(predictor, task_name="omat")    
     
     elif calc_name == "UMA_FASTPES_HSE06":
