@@ -41,7 +41,7 @@ def nvt_sim(structure, checkpoint_path, seed):
   atoms = adaptor.get_atoms(structure) * (2,2,2)
 
   device = "cuda" if torch.cuda.is_available() else "cpu"
-  predictor = load_predict_unit(checkpoint_path+"checkpoint.pt", device=device)
+  predictor = load_predict_unit(checkpoint_path+"/checkpoint.pt", device=device)
   calc = FAIRChemCalculator(predictor, task_name="omat")
   atoms.calc = calc
 
@@ -114,7 +114,7 @@ def nvt_sim(structure, checkpoint_path, seed):
 
 @job
 def npt_sim(atoms, checkpoint_path, pressure):
-  predictor = load_predict_unit(checkpoint_path+"checkpoint.pt")
+  predictor = load_predict_unit(checkpoint_path+"/checkpoint.pt")
   calc = FAIRChemCalculator(predictor, task_name="omat")
   atoms.calc = calc
 
@@ -142,7 +142,7 @@ def npt_sim(atoms, checkpoint_path, pressure):
 
 @job
 def spring_sim(atoms, checkpoint_path):
-  predictor = load_predict_unit(checkpoint_path+"checkpoint.pt")
+  predictor = load_predict_unit(checkpoint_path+"/checkpoint.pt")
   calc = FAIRChemCalculator(predictor, task_name="omat")
   atoms.calc = calc
 
