@@ -22,6 +22,7 @@ from fairchem.core import FAIRChemCalculator
 from fairchem.core.units.mlip_unit import load_predict_unit
 from jobflow import job
 from pymatgen.io.ase import AseAtomsAdaptor
+from matcalc import QHACalc
 
 adaptor = AseAtomsAdaptor()
 GPa_to_eV_A3 = 0.0062415
@@ -292,16 +293,14 @@ def _gzip_new_files(files_before):
 
 
 @job
-def QHA_material(atoms, calc_name, fmax, scale_factors, pressures, rattles, dtype, imaginary_freq_tol):
+def QHA_material(atoms, checkpoint_path, fmax, scale_factors, pressures, rattles, dtype, imaginary_freq_tol):
 
     files_before = set(os.listdir("."))
     start_time = time.perf_counter()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    predictor = load_predict_unit(checkpoint_path+"/checkpoint.pt", device=device)
+    predictor = load_predict_unit(checkpoint_path+"/checkpoint.pt", device=device, inference_settings=InferenceSettings(base_precision_dtype=dtype))
     calc = FAIRChemCalculator(predictor, task_name="omat")
-
-    structure = AseAtomsAdaptor.get_structure(atoms)
 
     result = QHACalc(
     calc,
