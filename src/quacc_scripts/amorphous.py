@@ -23,6 +23,7 @@ from fairchem.core.units.mlip_unit import load_predict_unit
 from jobflow import job
 from pymatgen.io.ase import AseAtomsAdaptor
 from matcalc import QHACalc
+from fairchem.core.units.mlip_unit.predict import InferenceSettings
 
 adaptor = AseAtomsAdaptor()
 GPa_to_eV_A3 = 0.0062415
