@@ -280,6 +280,146 @@ def mlip_single_point(structure, checkpoint, task_name="omat", device="cpu"):
         "stress": atoms.get_stress(voigt=True).tolist(),  # eV/Å^3, [xx,yy,zz,yz,xz,xy]
     }
 
+import gzip
+import os
+import shutil
+
+
+def _gzip_new_files(files_before):
+    """gzip every file this job wrote in the working directory (files present before the job,
+    e.g. jobflow-remote's own files, are left alone)."""
+    for fname in sorted(os.listdir(".")):
+        if fname in files_before or fname.endswith(".gz") or not os.path.isfile(fname):
+            continue
+        with open(fname, "rb") as f_in, gzip.open(fname + ".gz", "wb") as f_out:
+            shutil.copyfileobj(f_in, f_out)
+        os.remove(fname)
+
+
+@job
+def QHA_material(atoms, calc_name, fmax, scale_factors, pressures, rattles, dtype, imaginary_freq_tol):
+
+    files_before = set(os.listdir("."))
+    start_time = time.perf_counter()
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    predictor = load_predict_unit(checkpoint_path+"/checkpoint.pt", device=device)
+    calc = FAIRChemCalculator(predictor, task_name="omat")
+
+    structure = AseAtomsAdaptor.get_structure(atoms)
+
+    result = QHACalc(
+    calc,
+    t_step=1.0,
+    t_max=None,
+    pressure=pressures,
+    fmax=fmax,
+    max_steps=100000,
+    optimizer="FIRE",
+    on_imaginary_modes="warn",
+    imaginary_freq_tol=imaginary_freq_tol,
+    fix_imaginary_attempts=rattles,    # smart rattle below only runs when this is > 0
+    scale_factors= scale_factors,
+    phonon_calc_kwargs={
+        "min_length": 20.0,
+        "atom_disp": 0.01,
+        "write_total_dos": True ,
+        "write_band_structure": True,
+        "rattle_method": "phonon"      # Γ-point normal-mode ("smart") rattle, matcalc >= 0.8.0
+    },
+    write_ha_phonon=True,
+    store_ha_phonon=True,
+    store_qha_raw=True,
+    write_qha_raw="qha_raw.json",
+    write_contcars=True,
+    write_supercells=True,
+    extra_T_P_analysis=True,
+    validity_t_cap=10000.0,
+    validity_p_cap_gpa=100.0,
+    volume_margin_fraction=None,   # None = minimum must be >= 1 computed volume away from each end
+    ).calc(atoms)
+
+    end_time = time.perf_counter()
+    execution_time = end_time - start_time
+
+    thermal_properties = []      # one array per pressure, columns below
+    qha_valid = []
+    for pressure, res in zip(pressures, result["qha_results"]):
+        # The QHA object only covers the valid temperatures (None if no temperature is valid at this pressure).
+        if res["qha"] is not None:
+            plt = res["qha"].plot_qha()
+            plt.savefig(f"QHA_P{pressure:g}GPa.png", dpi=200)
+            plt.close("all")
+        # columns: T (K), G (eV), alpha (1/K), C_P (J/K/mol), Gruneisen, B (GPa), V_eq (A^3), S (J/K/mol).
+        # T is limited to the valid range of this pressure (None -> nan; none inside the valid range).
+        thermal_properties.append(
+            np.array(
+                [res["temperatures"], res["gibbs_free_energies"], res["thermal_expansion_coefficients"],
+                 res["heat_capacity_P"], res["gruneisen_parameters"], res["bulk_modulus_P"],
+                 res["equilibrium_volumes"], res["entropies"]],
+                dtype=float,
+            ).T
+        )
+        qha_valid.append(bool(res["valid"]))
+
+    scale_factors = result["scale_factors"] # the scale factors that were actually kept
+    # Electronic energy depends on the volume, not on T: one row per kept scale factor.
+    volume_data = np.column_stack((scale_factors, result["volumes"], result["electronic_energies"]))
+
+    phonopy_settings = None
+    frequency_modes = {}
+    # all volumes go into two text files (one block per volume) instead of two files per volume
+    with open("all_frequencies_combined.txt", "w") as f_all, \
+         open("frequencies_by_qpoint_combined.txt", "w") as f_q:
+        for i, ha_result in enumerate(result["ha"]):
+            volume_index = i
+            scale_factor = result["scale_factors"][i]
+            phonopy_obj = ha_result["phonon"]
+            mesh_dict   = phonopy_obj.get_mesh_dict()
+            frequencies_all = mesh_dict["frequencies"]
+            qpoints = mesh_dict['qpoints']
+
+            imag_mask = frequencies_all < 0.0
+            qidx, _   = np.where(imag_mask)
+            frequency_modes[scale_factor] = {
+                "scale_factor": scale_factor,
+                "n_positive_modes":      int(np.count_nonzero(~imag_mask)),   # freq >= 0
+                "n_imaginary_modes":     int(imag_mask.sum()),
+                "imaginary_frequencies": frequencies_all[imag_mask],          # (n_imag,), all < 0 THz
+                "imaginary_qpoints":     qpoints[qidx],                       # (n_imag, 3)
+            }
+
+            np.savetxt(f_all, frequencies_all.flatten(),
+                       header=f"All frequencies from mesh (THz), volume {volume_index}, scale {scale_factor:.3f}")
+
+            # with q-point info
+            f_q.write(f"# Volume {volume_index}, scale {scale_factor:.3f}\n")
+            f_q.write("# q-point_index  qx  qy  qz  frequencies(THz)\n")
+            for q_indx, (qpt, freqs) in enumerate(zip(qpoints, frequencies_all)):
+                f_q.write(f"{q_indx}  {qpt[0]:.6f}  {qpt[1]:.6f}  {qpt[2]:.6f}  ")
+                f_q.write("  ".join(f"{freq:.6f}" for freq in freqs))
+                f_q.write("\n")
+
+            #Save phonopy mesh settings(not sure if right)
+            if i == len(result["ha"]) // 2:  # save from middle (scale~1.0) volume
+                phonopy_settings = {
+                "supercell_matrix": phonopy_obj.supercell_matrix.tolist(),
+                "mesh":             list(phonopy_obj.mesh_numbers),
+                "primitive_matrix": phonopy_obj.primitive_matrix.tolist()
+                                    if hasattr(phonopy_obj.primitive_matrix, "tolist")
+                                    else str(phonopy_obj.primitive_matrix),
+                "symprec":          phonopy_obj.symmetry.tolerance,
+                "atom_disp":        0.01,   # from phonon_calc_kwargs
+                "n_atoms_supercell": len(phonopy_obj.supercell),
+                "n_atoms_primitive": len(phonopy_obj.primitive),
+            }
+
+    _gzip_new_files(files_before)
+
+    qha_raw = result["qha_raw"]
+    # columns of thermal_properties: T (K), G (eV), alpha (1/K), C_P (J/K/mol), Gruneisen, B (GPa),
+    # V_eq (A^3), S (J/K/mol); T is limited to the valid range of this pressure
+    return {"pressures_gpa": pressures, "thermal_properties": thermal_properties, "volume_data": volume_data, "time": execution_time, "phonopy_settings": phonopy_settings, "supercell_matrices": qha_raw["supercell_matrices"], "frequency_modes": frequency_modes, "imaginary_modes": result["imaginary_modes"], "qha_validity": result["qha_validity"], "qha_valid": qha_valid, "Tstep": 1.0}
 
 def _read_final_outcar(dir_name):
     """Read the last ionic step from OUTCAR or OUTCAR.gz in a quacc job directory."""
