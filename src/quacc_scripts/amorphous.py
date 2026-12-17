@@ -280,11 +280,6 @@ def mlip_single_point(structure, checkpoint, task_name="omat", device="cpu"):
         "stress": atoms.get_stress(voigt=True).tolist(),  # eV/Å^3, [xx,yy,zz,yz,xz,xy]
     }
 
-import gzip
-import os
-import shutil
-
-
 def _gzip_new_files(files_before):
     """gzip every file this job wrote in the working directory (files present before the job,
     e.g. jobflow-remote's own files, are left alone)."""
